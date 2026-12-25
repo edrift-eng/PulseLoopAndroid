@@ -775,6 +775,7 @@ fun VitalDetailScreen(
                                 tooltipTimeFormatter = { ts -> tooltipTime(ts, state.period, showChartSeconds) },
                                 // The whole calendar period, gaps included (issue #102).
                                 timeDomain = state.windowStart to state.windowEnd,
+                                unitLabel = state.thresholds?.unitLabel,
                             )
                         }
                     }

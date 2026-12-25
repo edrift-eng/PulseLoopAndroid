@@ -59,6 +59,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 private const val CHART_TOUCH_DELAY_MS = 160L
 
+/** A touch that lifts quickly without travelling past touch-slop is a tap, not a scroll. */
+internal fun isChartTap(durationMs: Long, distancePx: Float, touchSlopPx: Float): Boolean =
+    durationMs <= CHART_TOUCH_DELAY_MS && distancePx <= touchSlopPx
+
 /**
  * Builds hard-edged vertical-gradient color stops from a metric's threshold zones,
  * mapped into the chart's visible `[dataMin, dataMax]` value range.
@@ -227,8 +231,9 @@ private fun timeAxisTicks(visStart: Long, visEnd: Long, zone: ZoneId): Pair<List
 /**
  * Enhanced line chart for the Vital Detail screen — gradient fill under the line,
  * gridlines, value (Y) axis labels, aligned time (X) axis labels, and touch interaction:
- *   • single-finger drag → scrub: a guide line + tooltip showing the value and time
- *     at the touched point;
+ *   • tap → pin a guide line + tooltip showing the value and time at the nearest
+ *     reading; it stays until the next tap/drag;
+ *   • single-finger drag → scrub the same guide line + tooltip;
  *   • two-finger pinch / pan → zoom into and pan across the time domain.
  *
  * For BP, use [secondary] to overlay a second series with [colorSecondary] and show
@@ -256,6 +261,7 @@ fun TrendChart(
     tooltipTimeFormatter: ((Long) -> String)? = null,
     interactive: Boolean = true,
     timeDomain: Pair<Long, Long>? = null,
+    unitLabel: String? = null,
 ) {
     if (points.isEmpty()) return
 
@@ -319,16 +325,29 @@ fun TrendChart(
                     // quick lift yields to the parent list; staying put past the delay scrubs.
                     val slop = viewConfiguration.touchSlop
                     var claimed = false
+                    var tapped = false
                     withTimeoutOrNull(CHART_TOUCH_DELAY_MS) {
                         while (true) {
                             val ev = awaitPointerEvent()
                             if (ev.changes.count { it.pressed } >= 2) { claimed = true; return@withTimeoutOrNull }
                             val ch = ev.changes.firstOrNull { it.id == first.id }
-                            if (ch == null || !ch.pressed) return@withTimeoutOrNull
+                            if (ch == null || !ch.pressed) {
+                                // Quick lift in place = tap: pin the tooltip at that x.
+                                val up = ch ?: ev.changes.firstOrNull()
+                                tapped = up != null && isChartTap(
+                                    up.uptimeMillis - first.uptimeMillis,
+                                    (up.position - first.position).getDistance(),
+                                    slop,
+                                )
+                                return@withTimeoutOrNull
+                            }
                             if ((ch.position - first.position).getDistanceSquared() > slop * slop) return@withTimeoutOrNull
                         }
                     } ?: run { claimed = true }   // timed out with the finger held still → scrub
-                    if (!claimed) return@awaitEachGesture
+                    if (!claimed) {
+                        if (tapped) scrubX = first.position.x
+                        return@awaitEachGesture
+                    }
                     scrubX = first.position.x
                     var multiTouch = false
                     while (true) {
@@ -360,7 +379,8 @@ fun TrendChart(
                             change.consume()
                         }
                     }
-                    scrubX = null  // hide tooltip when the finger lifts
+                    // Tooltip stays pinned at the last scrubbed point until the next
+                    // tap/drag (or a pinch, which clears it above).
                 }
             }
         }
@@ -503,9 +523,11 @@ fun TrendChart(
                 }
 
                 // Tooltip text: value (bold) + time (muted)
-                val valueText = if (secVal != null)
+                val rawValueText = if (secVal != null)
                     "${valueFormatter(points[idx])} / ${valueFormatter(secVal)}"
                 else valueFormatter(points[idx])
+                val valueText = if (unitLabel.isNullOrBlank()) rawValueText
+                    else "$rawValueText $unitLabel"
                 val timeText = timestamps.getOrNull(idx)?.let { tooltipTimeFormatter?.invoke(it) }
                     ?: labels.getOrNull(idx) ?: ""
                 val valStyle = TextStyle(fontSize = 13.sp, color = onSurfaceColor, fontWeight = FontWeight.Bold)
